@@ -401,15 +401,6 @@ graph TB
 
 Khi chạy `run_tunnel_lmstudio.py`, đặt `ADMIN_PASSWORD` local khớp với Space để script gọi endpoint admin `/api/xai-lmstudio-url`. Tránh lưu URL Cloudflare vào HF secrets/variables; nếu Space bị HF pause vì rule `Cloudflare`, gỡ các biến tunnel và quay về `XAI_BACKEND=gemini`.
 
-### Mô hình vận hành đa-AI (tổ chức dự án)
-| Vai | Chủ thể | Trách nhiệm |
-|---|---|---|
-| Chủ tịch | Người dùng | Duyệt, ưu tiên, cấp secret/tài nguyên, quyết định cuối |
-| Tổng GĐ điều phối | Claude | Thiết kế, chia work package, review từng pha, cập nhật SSOT |
-| Kỹ sư code lõi | Codex | Logic lõi/khó, 1–2 file, có test |
-| Thợ thao tác | Antigravity | Refactor/wiring/scaffolding UI |
-| Trợ lý tri thức | Gemini/ChatGPT | Research, nội dung (fact_kb, lexicon) |
-
 ---
 
 ## 12. Liêm chính & An ninh (Bất biến)
