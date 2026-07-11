@@ -7,6 +7,8 @@
 > **Đồ án tốt nghiệp HUPH 2026** · Kim Mạnh Hưng (2211090016) · Đinh Lê Quỳnh Phương (2211090031) · GVHD: TS. Trần Lâm Quân
 >
 > Hệ thống **phát hiện thông tin sai lệch về vaccine + phân tích thái độ/cảm xúc** cho tiếng Việt, kiến trúc *hybrid* 2 tầng (PhoBERT phân loại nhanh → LLM suy luận sâu có đối chiếu nguồn), liêm chính nhận thức và kháng nhiễu đối kháng.
+>
+> 🌐 **Demo trực tuyến:** https://vaccinenlp-web-758351874942.asia-southeast1.run.app *(Google Cloud Run, scale-to-zero — lần mở đầu chờ ~30–60s)*
 
 ---
 
@@ -27,6 +29,7 @@
 14. [Giao diện người dùng](#giao-diện-người-dùng)
 15. [Cấu trúc thư mục](#13-cấu-trúc-thư-mục)
 16. [Khởi chạy nhanh](#14-khởi-chạy-nhanh)
+17. [Nâng cấp Pha 8–11 (07/2026)](#15-nâng-cấp-pha-811-072026)
 
 ---
 
@@ -377,15 +380,15 @@ graph TB
 
 ```mermaid
 graph TB
-    subgraph Space["☁️ HF Docker Space (vaccinenlp-app-safe, PUBLIC, Gemini-only)"]
-        SUP["supervisord"] --> SAPI["api :7860 (phục vụ SPA tĩnh + /api)"]
+    subgraph CloudRun["☁️ Google Cloud Run (vaccinenlp-web, asia-southeast1, PUBLIC, Gemini-only)"]
+        SUP["supervisord"] --> SAPI["api :8080 (phục vụ SPA tĩnh + /api)"]
         SUP --> SXAI["xai :8001 (nội bộ)"]
         SAPI --- SDB[("SQLite /tmp")]
-        SASSET["Private dataset hung2903/vaccinenlp-assets<br/>(fact_kb tải runtime — né kiểm duyệt HF)"]
+        SASSET["PhoBERT weights + fact_kb<br/>tải runtime từ HF Hub (HF_TOKEN)"]
     end
 
     subgraph Local["💻 Stack local (demo)"]
-        DC["docker compose: frontend:5173 · api:8000 · xai:8001 · postgres"]
+        DC["docker compose: frontend:5173 · api:8000 · xai:8001 · collector:8002 · postgres"]
         LMST["LM Studio (Gemma4 -qat)"]
         CF["run_tunnel.py → public UI<br/>run_tunnel_lmstudio.py → LM Studio bridge"]
         DC --- LMST
@@ -393,13 +396,11 @@ graph TB
     end
 ```
 
-- **HF Space (công khai):** 1 container Docker, `supervisord` chạy api (7860, phục vụ frontend tĩnh) + xai (8001 nội bộ). Mặc định ưu tiên `XAI_BACKEND=gemini`; khi cần demo model local, chạy `run_tunnel_lmstudio.py` trên máy có LM Studio để tạm hot-update runtime sang LM Studio. Dữ liệu nhạy cảm (fact_kb) để **private dataset**, tải runtime qua `HF_TOKEN` (né bộ lọc kiểm duyệt HF).
-- **Local (demo thử nghiệm):** `docker compose up` → có thể đổi sang Gemma4 local (LM Studio). Chia sẻ link test ẩn danh qua `python run_tunnel.py` (Cloudflare). Cho HF Space dùng LM Studio local: `python VaccineNLP_Web/run_tunnel_lmstudio.py --skip-chat-test`. Tunnel **chỉ khởi động bằng CLI** (không bật từ web — ranh giới an ninh).
+- **Google Cloud Run (công khai — từ 07/2026):** 1 container (`hf_space/Dockerfile.cloudrun`), `supervisord` chạy api (`$PORT`=8080, phục vụ frontend tĩnh PWA) + xai (8001 nội bộ), `XAI_BACKEND=gemini`. Cấu hình: **4Gi RAM** (2 process cùng load model — 2Gi đã xác nhận OOM), scale-to-zero (`min-instances=0`, ~0đ khi rảnh), `max-instances=1` chặn chi phí. Deploy: `hf_space/deploy_cloudrun.ps1`. *(HF Space `vaccinenlp-app-safe` là bản legacy — HF free tier từ 07/2026 chặn tạo Docker Space mới, lỗi `402 Payment Required`.)*
+- **Local (demo thử nghiệm):** `docker compose up` (6 service, gồm `collector_service` thu thập real-time) → có thể đổi sang Gemma4 local (LM Studio). Chia sẻ link test ẩn danh qua `python run_tunnel.py` (Cloudflare). Tunnel **chỉ khởi động bằng CLI** (không bật từ web — ranh giới an ninh).
 
-### Secrets bắt buộc trên Space
-`GEMINI_API_KEY` (+`_2`..`_5`) · `HF_TOKEN` (tải model/dataset private + deploy Space) · `JWT_SECRET` (≥32 ký tự) · `ADMIN_PASSWORD` · `MANAGER_PASSWORD`. *(Tuỳ chọn: `S2_API_KEY`, `LM_API_TOKEN`, `APIFY_TOKEN`.)*
-
-Khi chạy `run_tunnel_lmstudio.py`, đặt `ADMIN_PASSWORD` local khớp với Space để script gọi endpoint admin `/api/xai-lmstudio-url`. Tránh lưu URL Cloudflare vào HF secrets/variables; nếu Space bị HF pause vì rule `Cloudflare`, gỡ các biến tunnel và quay về `XAI_BACKEND=gemini`.
+### Secrets bắt buộc trên Cloud Run
+`GEMINI_API_KEY` (+`_2`..`_5` rotation) · `HF_TOKEN` (tải PhoBERT weights + dataset private) · `JWT_SECRET` (≥32 ký tự, script deploy tự sinh bản đầu) · `ADMIN_PASSWORD` · `MANAGER_PASSWORD`. *(Tuỳ chọn: `APIFY_API_TOKEN` (+`_2`..`_5`), `S2_API_KEY`.)* Đặt qua `gcloud run services update --update-env-vars` (KHÔNG `--set-env-vars` kẻo ghi đè JWT_SECRET) hoặc Cloud Run Console → Variables & Secrets.
 
 ---
 
@@ -476,6 +477,10 @@ Sáu màn hình chính (SPA React, hiển thị/ẩn theo vai RBAC):
 | 4 | Tự-kiểm sức khỏe | Trạng thái 6 dịch vụ + nút đổi backend XAI (admin) | `04_health_check.png` |
 | 5 | Đăng nhập (RBAC) | Login chuyên nghiệp, ẩn-hẳn tính năng theo vai | `05_dang_nhap.png` |
 | 6 | Lịch sử / Rà soát | Lịch sử + hàng đợi rà soát ca cờ bất thường | `06_lich_su_review.png` |
+| 7 | Chế độ Người dân (Pha 10) | Kết luận + khuyến nghị + ≤3 nguồn, không jargon kỹ thuật | `07_che_do_nguoi_dan.png` |
+| 8 | Chế độ Nghiên cứu (Pha 10) | + RiskRadar + phân phối softmax + Captum IG (ML-internals) | `08_che_do_nghien_cuu.png` |
+| 9 | Mobile 360px (Pha 10) | 1 cột + bottom-nav + touch ≥44px, PWA cài được | `09_mobile_360.png` |
+| 10 | Extension MV3 (Pha 10) | Bôi đen → kiểm tra → nhãn §3.2 + disclaimer trong popup | `10_extension_mv3.png` |
 
 > Ảnh chụp UI được lưu trong [`docs_assets/screenshots/`](docs_assets/screenshots/) theo đúng tên ở bảng trên.
 
@@ -491,6 +496,14 @@ Sáu màn hình chính (SPA React, hiển thị/ẩn theo vai RBAC):
 ![Đăng nhập](docs_assets/screenshots/05_dang_nhap.png)
 ### 6. Lịch sử / Hàng đợi rà soát
 ![Lịch sử](docs_assets/screenshots/06_lich_su_review.png)
+### 7. Chế độ Người dân — không jargon
+![Chế độ Người dân](docs_assets/screenshots/07_che_do_nguoi_dan.png)
+### 8. Chế độ Nghiên cứu — đầy đủ ML-internals
+![Chế độ Nghiên cứu](docs_assets/screenshots/08_che_do_nghien_cuu.png)
+### 9. Mobile-first 360px + bottom-nav (PWA)
+![Mobile 360](docs_assets/screenshots/09_mobile_360.png)
+### 10. Extension Chrome MV3
+![Extension MV3](docs_assets/screenshots/10_extension_mv3.png)
 
 ---
 
@@ -558,17 +571,40 @@ python VaccineNLP_Web/run_tunnel_lmstudio.py --skip-chat-test
 # python VaccineNLP_Web/run_tunnel_lmstudio.py --skip-chat-test --verbose-bridge
 ```
 
-**Triển khai HF Space:**
+**Triển khai public (Google Cloud Run — hiện hành):**
+```powershell
+# Từ VaccineNLP_Web/ (cần gcloud CLI + Docker, project GCP đã bật billing):
+$env:GCP_PROJECT = "<project-id>"
+.\hf_space\deploy_cloudrun.ps1
+# rồi set secret: gcloud run services update vaccinenlp-web --update-env-vars GEMINI_API_KEY=...,HF_TOKEN=...
+```
+
+**Triển khai HF Space (legacy):**
 ```bash
 cd VaccineNLP_Web
 export HF_TOKEN=...  HF_SPACE_ID=hung2903/vaccinenlp-app-safe
 python hf_space/deploy_hf_space.py    # giữ visibility public mặc định
 ```
 
-> ⚠️ **Space public phải GIỮ Gemini-only** (`XAI_BACKEND=gemini`, KHÔNG đặt
-> `LMSTUDIO_URL`/`LM_STUDIO_BRIDGE_URL`). HF gắn cờ *abusive* nếu Space mở
-> tunnel về máy cá nhân (bị coi là proxy, vi phạm ToS). Tunnel LM Studio chỉ
-> dùng cho dev local. Space cũ `vaccinenlp-app` đã bị pause vì lý do này.
+> ⚠️ **Bản public phải GIỮ Gemini-only** (`XAI_BACKEND=gemini`, KHÔNG đặt
+> `LMSTUDIO_URL`/`LM_STUDIO_BRIDGE_URL`, KHÔNG kèm collector/scraper). HF gắn cờ
+> *abusive* nếu Space mở tunnel về máy cá nhân (bị coi là proxy, vi phạm ToS) —
+> Space cũ `vaccinenlp-app` đã bị pause vì lý do này. Nguyên tắc giữ nguyên trên Cloud Run.
+
+---
+
+## 15. Nâng cấp Pha 8–11 (07/2026)
+
+Bốn pha nâng cấp lớn sau đồ án gốc — toàn bộ **zero-retrain** (tri thức nằm ngoài trọng số):
+
+| Pha | Tên | Nội dung chính |
+|---|---|---|
+| **8** | Trí tuệ đa chiều | Claim decomposition (tách claim phức hợp), query expansion VI→EN (glossary y khoa ~200 cặp), agentic loop 2-round + adjudication có cấu trúc khi 2 model bất đồng, hybrid retrieval BM25 (FTS5) + vector hợp nhất RRF, freshness + domain-trust scoring, fact_kb mở rộng 32→100+ mục (100% URL sống lúc merge) |
+| **9** | Tai mắt real-time | `collector_service` (service compose thứ 6, :8002) + n8n scheduler: RSS ~90 báo VN, Google News keyword discovery, YouTube monitor, FB public scraper **có kiểm soát** (kill-switch `FB_SCRAPER_ENABLED` mặc định TẮT + circuit-breaker 3-challenge tự ngắt 24h), auto-analyze + alert khi spike tin giả |
+| **10** | Ba khuôn mặt, mọi thiết bị | Adaptive UI 3 chế độ hiển thị (Người dân / Quản lý / Nghiên cứu — toggle localStorage, KHÔNG thêm vai RBAC), **PWA** cài được + offline shell (`/api` NetworkOnly — kết quả không bao giờ cache), mobile-first <768px (bottom-nav, touch ≥44px), **extension Chrome MV3** (bôi đen → kiểm tra → badge màu) |
+| **11** | Bền vững 0đ | Tách `main.py` 2975→221 dòng thành routers/, budget Gemini theo vai (`free:2, manager:6, admin:10`), routing câu dễ → PhoBERT-only (`tier:"fast"`) + near-dup cache (−40% call LLM), deploy Google Cloud Run scale-to-zero, CONTRIBUTING + lộ trình tài trợ nonprofit |
+
+Chi tiết ranh giới 3 chế độ hiển thị: **Người dân** = kết luận + khuyến nghị + ≤3 nguồn (không jargon); **Quản lý** = + đối chiếu nguồn/verdict + nhãn 3-trục + cờ nhất quán (hỗ trợ quyết định); **Nghiên cứu** = + RiskRadar + phân phối softmax + Captum IG (ML-internals).
 
 ---
 
